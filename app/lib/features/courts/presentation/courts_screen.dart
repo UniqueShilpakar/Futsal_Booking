@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/storage/booking_cache.dart';
 import '../data/court_repository.dart';
+import '../domain/bhaktapur_futsal_venue.dart';
 import '../domain/court.dart';
 import 'slots_screen.dart';
 
@@ -16,19 +19,23 @@ class _CourtsScreenState extends State<CourtsScreen> {
   final _repository = CourtRepository();
   final _search = TextEditingController();
   List<Court> _courts = [];
+  Set<int> _savedCourtIds = {};
   bool _isLoading = true;
+  bool _showSavedOnly = false;
+  bool _sortByPrice = false;
   String? _error;
 
   List<Court> get _visibleCourts {
     final query = _search.text.trim().toLowerCase();
-    if (query.isEmpty) return _courts;
-    return _courts
-        .where(
-          (court) =>
-              court.name.toLowerCase().contains(query) ||
-              court.area.toLowerCase().contains(query),
-        )
-        .toList();
+    final visible = _courts.where((court) {
+      final matchesQuery = query.isEmpty ||
+          court.name.toLowerCase().contains(query) ||
+          court.area.toLowerCase().contains(query);
+      final matchesSaved = !_showSavedOnly || _savedCourtIds.contains(court.id);
+      return matchesQuery && matchesSaved;
+    }).toList();
+    if (_sortByPrice) visible.sort((a, b) => a.price.compareTo(b.price));
+    return visible;
   }
 
   @override
@@ -51,7 +58,15 @@ class _CourtsScreenState extends State<CourtsScreen> {
     });
     try {
       final courts = await _repository.getCourts();
-      if (mounted) setState(() => _courts = courts);
+      final savedIds = await BookingCache.instance.readSavedCourtIds(
+        currentEmail,
+      );
+      if (mounted) {
+        setState(() {
+          _courts = courts;
+          _savedCourtIds = savedIds;
+        });
+      }
     } catch (error) {
       if (mounted) setState(() => _error = errorText(error));
     } finally {
@@ -76,10 +91,9 @@ class _CourtsScreenState extends State<CourtsScreen> {
               TextFormField(
                 controller: name,
                 decoration: const InputDecoration(labelText: 'Court name'),
-                validator: (value) =>
-                    value == null || value.trim().isEmpty
-                        ? 'Enter a court name'
-                        : null,
+                validator: (value) => value == null || value.trim().isEmpty
+                    ? 'Enter a court name'
+                    : null,
               ),
               const SizedBox(height: 12),
               TextFormField(
@@ -149,6 +163,55 @@ class _CourtsScreenState extends State<CourtsScreen> {
     );
   }
 
+  Future<void> _toggleSaved(Court court) async {
+    final shouldSave = !_savedCourtIds.contains(court.id);
+    await runWithError(context, () async {
+      await BookingCache.instance.setCourtSaved(
+        email: currentEmail,
+        courtId: court.id,
+        saved: shouldSave,
+      );
+      if (!mounted) return;
+      setState(() {
+        if (shouldSave) {
+          _savedCourtIds.add(court.id);
+        } else {
+          _savedCourtIds.remove(court.id);
+        }
+      });
+      showMessage(
+        context,
+        shouldSave
+            ? 'Court saved to your favourites.'
+            : 'Court removed from saved.',
+      );
+    });
+  }
+
+  Future<void> _openMap(BhaktapurFutsalVenue venue) async {
+    await runWithError(context, () async {
+      final opened = await launchUrl(
+        Uri.parse(venue.mapUrl),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!opened && mounted) {
+        showMessage(context, 'Could not open Maps on this device.');
+      }
+    });
+  }
+
+  Future<void> _openOsmRecord(BhaktapurFutsalVenue venue) async {
+    await runWithError(context, () async {
+      final opened = await launchUrl(
+        Uri.parse(venue.osmUrl),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!opened && mounted) {
+        showMessage(context, 'Could not open the OpenStreetMap record.');
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final visibleCourts = _visibleCourts;
@@ -171,6 +234,42 @@ class _CourtsScreenState extends State<CourtsScreen> {
                   isOwner: isOwner,
                   courtCount: _courts.length,
                 ),
+                if (!isOwner) ...[
+                  const SizedBox(height: 26),
+                  _sectionHeading(
+                    context,
+                    'Near Bhaktapur',
+                    'Local places to explore',
+                  ),
+                  const SizedBox(height: 12),
+                  _NearbyVenuesSection(
+                    onOpenMap: _openMap,
+                    onOpenOsmRecord: _openOsmRecord,
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Names and locations from OpenStreetMap. Photos are '
+                    'illustrative, not photos of these specific venues.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: () => launchUrl(
+                        Uri.parse('https://www.openstreetmap.org/copyright'),
+                        mode: LaunchMode.externalApplication,
+                      ),
+                      icon: const Icon(Icons.open_in_new, size: 15),
+                      label: const Text('OpenStreetMap contributors'),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        textStyle: Theme.of(context).textTheme.labelSmall,
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 28),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
@@ -180,7 +279,7 @@ class _CourtsScreenState extends State<CourtsScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            isOwner ? 'Your venues' : 'Courts around you',
+                            isOwner ? 'Your venues' : 'Bookable on this app',
                             style: Theme.of(context)
                                 .textTheme
                                 .headlineSmall
@@ -193,7 +292,7 @@ class _CourtsScreenState extends State<CourtsScreen> {
                           Text(
                             isOwner
                                 ? 'Keep your listings ready for players.'
-                                : 'Choose a court and get your team together.',
+                                : 'Courts listed by owners using Futsal Booking.',
                             style: Theme.of(context)
                                 .textTheme
                                 .bodyMedium
@@ -216,7 +315,7 @@ class _CourtsScreenState extends State<CourtsScreen> {
                     ],
                   ],
                 ),
-                const SizedBox(height: 18),
+                const SizedBox(height: 16),
                 TextField(
                   controller: _search,
                   onChanged: (_) => setState(() {}),
@@ -235,7 +334,42 @@ class _CourtsScreenState extends State<CourtsScreen> {
                           ),
                   ),
                 ),
-                const SizedBox(height: 18),
+                if (!isOwner) ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('All courts'),
+                        selected: !_showSavedOnly,
+                        onSelected: (_) =>
+                            setState(() => _showSavedOnly = false),
+                      ),
+                      ChoiceChip(
+                        avatar: const Icon(Icons.favorite_border, size: 17),
+                        label: Text('Saved (${_savedCourtIds.length})'),
+                        selected: _showSavedOnly,
+                        onSelected: (_) =>
+                            setState(() => _showSavedOnly = true),
+                      ),
+                      FilterChip(
+                        avatar: Icon(
+                          _sortByPrice ? Icons.arrow_upward : Icons.swap_vert,
+                          size: 17,
+                        ),
+                        label: Text(
+                          _sortByPrice ? 'Price: low to high' : 'Sort by price',
+                        ),
+                        selected: _sortByPrice,
+                        onSelected: (selected) =>
+                            setState(() => _sortByPrice = selected),
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 16),
                 if (_error != null)
                   _NoticePanel(
                     icon: Icons.cloud_off_outlined,
@@ -251,10 +385,14 @@ class _CourtsScreenState extends State<CourtsScreen> {
                   _EmptyCourts(
                     isOwner: isOwner,
                     hasSearch: _search.text.trim().isNotEmpty,
+                    showSavedOnly: _showSavedOnly,
                     onAddCourt: _addCourt,
                     onClearSearch: () {
                       _search.clear();
-                      setState(() {});
+                      setState(() {
+                        _showSavedOnly = false;
+                        _sortByPrice = false;
+                      });
                     },
                   )
                 else ...[
@@ -292,8 +430,12 @@ class _CourtsScreenState extends State<CourtsScreen> {
                               width: cardWidth,
                               child: _CourtCard(
                                 court: visibleCourts[index],
-                                index: index,
                                 isOwner: isOwner,
+                                isSaved: _savedCourtIds
+                                    .contains(visibleCourts[index].id),
+                                onToggleSaved: isOwner
+                                    ? null
+                                    : () => _toggleSaved(visibleCourts[index]),
                                 onTap: isOwner
                                     ? null
                                     : () => _openCourt(visibleCourts[index]),
@@ -310,6 +452,27 @@ class _CourtsScreenState extends State<CourtsScreen> {
   }
 }
 
+Widget _sectionHeading(BuildContext context, String title, String subtitle) =>
+    Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          style: Theme.of(context)
+              .textTheme
+              .titleLarge
+              ?.copyWith(fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          subtitle,
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+        ),
+      ],
+    );
+
 class _DiscoveryBanner extends StatelessWidget {
   const _DiscoveryBanner({
     required this.isOwner,
@@ -323,23 +486,29 @@ class _DiscoveryBanner extends StatelessWidget {
   Widget build(BuildContext context) => Container(
         constraints: const BoxConstraints(minHeight: 188),
         decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            colors: [Color(0xFF0B3D2B), Color(0xFF176B49)],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
+          image: const DecorationImage(
+            image: AssetImage('assets/images/futsal_court.jpg'),
+            fit: BoxFit.cover,
+            alignment: Alignment.center,
           ),
           borderRadius: BorderRadius.circular(28),
         ),
         clipBehavior: Clip.antiAlias,
         child: Stack(
           children: [
-            Positioned(
-              right: -10,
-              bottom: -34,
-              child: Icon(
-                Icons.sports_soccer,
-                size: 190,
-                color: Colors.white.withValues(alpha: 0.08),
+            const Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      Color(0xEB082D20),
+                      Color(0xB8175439),
+                      Color(0x60175439),
+                    ],
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                  ),
+                ),
               ),
             ),
             Padding(
@@ -360,7 +529,9 @@ class _DiscoveryBanner extends StatelessWidget {
                           vertical: 6,
                         ),
                         child: Text(
-                          isOwner ? 'FOR VENUE OWNERS' : 'PLAY MORE · BOOK SMARTER',
+                          isOwner
+                              ? 'FOR VENUE OWNERS'
+                              : 'BHAKTAPUR · PLAY MORE',
                           style:
                               Theme.of(context).textTheme.labelSmall?.copyWith(
                                     color: const Color(0xFFD5F477),
@@ -388,7 +559,7 @@ class _DiscoveryBanner extends StatelessWidget {
                       isOwner
                           ? 'List your venue and welcome more players.'
                           : courtCount == 0
-                              ? 'New courts are being added. Check back soon.'
+                              ? 'Discover Bhaktapur venues and find bookable courts.'
                               : '$courtCount ${courtCount == 1 ? 'court' : 'courts'} ready for your next match.',
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                             color: Colors.white.withValues(alpha: 0.78),
@@ -406,14 +577,16 @@ class _DiscoveryBanner extends StatelessWidget {
 class _CourtCard extends StatelessWidget {
   const _CourtCard({
     required this.court,
-    required this.index,
     required this.isOwner,
+    required this.isSaved,
+    required this.onToggleSaved,
     required this.onTap,
   });
 
   final Court court;
-  final int index;
   final bool isOwner;
+  final bool isSaved;
+  final VoidCallback? onToggleSaved;
   final VoidCallback? onTap;
 
   @override
@@ -424,7 +597,10 @@ class _CourtCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _CourtArtwork(index: index),
+              _CourtArtwork(
+                isSaved: isSaved,
+                onToggleSaved: onToggleSaved,
+              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
                 child: Column(
@@ -515,36 +691,36 @@ class _CourtCard extends StatelessWidget {
 }
 
 class _CourtArtwork extends StatelessWidget {
-  const _CourtArtwork({required this.index});
+  const _CourtArtwork({
+    required this.isSaved,
+    required this.onToggleSaved,
+  });
 
-  final int index;
+  final bool isSaved;
+  final VoidCallback? onToggleSaved;
 
   @override
   Widget build(BuildContext context) {
-    const palettes = [
-      [Color(0xFF154E3C), Color(0xFF2A8B61)],
-      [Color(0xFF173E54), Color(0xFF347C80)],
-      [Color(0xFF45422A), Color(0xFF8A8B46)],
-    ];
-    final palette = palettes[index % palettes.length];
-    return Container(
+    return SizedBox(
       height: 132,
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: palette,
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-      ),
       child: Stack(
         children: [
-          Positioned(
-            right: 18,
-            top: -22,
-            child: Icon(
-              Icons.sports_soccer,
-              size: 150,
-              color: Colors.white.withValues(alpha: 0.14),
+          Positioned.fill(
+            child: Image.asset(
+              'assets/images/futsal_court.jpg',
+              fit: BoxFit.cover,
+              alignment: Alignment.center,
+            ),
+          ),
+          const Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [Color(0x8A10291E), Colors.transparent],
+                  begin: Alignment.bottomCenter,
+                  end: Alignment.topCenter,
+                ),
+              ),
             ),
           ),
           Positioned(
@@ -552,7 +728,7 @@ class _CourtArtwork extends StatelessWidget {
             top: 16,
             child: DecoratedBox(
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.16),
+                color: Colors.black.withValues(alpha: 0.38),
                 borderRadius: BorderRadius.circular(30),
               ),
               child: const Padding(
@@ -571,17 +747,178 @@ class _CourtArtwork extends StatelessWidget {
           ),
           const Positioned(
             left: 18,
-            bottom: 16,
-            child: Icon(
-              Icons.sports,
-              color: Color(0xFFD5F477),
-              size: 24,
+            bottom: 14,
+            child: Text(
+              'ILLUSTRATIVE COURT PHOTO',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 9,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.7,
+              ),
             ),
           ),
+          if (onToggleSaved != null)
+            Positioned(
+              right: 12,
+              top: 12,
+              child: IconButton.filled(
+                tooltip: isSaved ? 'Remove from saved' : 'Save court',
+                onPressed: onToggleSaved,
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.white.withValues(alpha: 0.94),
+                  foregroundColor: isSaved
+                      ? Theme.of(context).colorScheme.error
+                      : Theme.of(context).colorScheme.primary,
+                ),
+                icon: Icon(
+                  isSaved ? Icons.favorite : Icons.favorite_border,
+                ),
+              ),
+            ),
         ],
       ),
     );
   }
+}
+
+class _NearbyVenuesSection extends StatelessWidget {
+  const _NearbyVenuesSection({
+    required this.onOpenMap,
+    required this.onOpenOsmRecord,
+  });
+
+  final Future<void> Function(BhaktapurFutsalVenue) onOpenMap;
+  final Future<void> Function(BhaktapurFutsalVenue) onOpenOsmRecord;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        height: 300,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: bhaktapurFutsalVenues.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 14),
+          itemBuilder: (context, index) {
+            final venue = bhaktapurFutsalVenues[index];
+            return SizedBox(
+              width: 276,
+              child: Card(
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(
+                      height: 124,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Image.asset(
+                            'assets/images/futsal_court.jpg',
+                            fit: BoxFit.cover,
+                          ),
+                          const DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                colors: [
+                                  Color(0x0010291E),
+                                  Color(0x7510291E),
+                                ],
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            left: 12,
+                            bottom: 10,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.4),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: const Text(
+                                'ILLUSTRATIVE PHOTO',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              venue.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w800),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              venue.area,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            const Spacer(),
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                onPressed: () => onOpenMap(venue),
+                                icon: const Icon(
+                                  Icons.map_outlined,
+                                  size: 17,
+                                ),
+                                label: const Text('Photos & directions'),
+                                style: OutlinedButton.styleFrom(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 9),
+                                  textStyle:
+                                      Theme.of(context).textTheme.labelMedium,
+                                ),
+                              ),
+                            ),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton(
+                                onPressed: () => onOpenOsmRecord(venue),
+                                style: TextButton.styleFrom(
+                                  padding:
+                                      const EdgeInsets.symmetric(horizontal: 2),
+                                  minimumSize: const Size(0, 30),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                child: const Text('OpenStreetMap source'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      );
 }
 
 class _ListingBadge extends StatelessWidget {
@@ -621,27 +958,34 @@ class _EmptyCourts extends StatelessWidget {
   const _EmptyCourts({
     required this.isOwner,
     required this.hasSearch,
+    required this.showSavedOnly,
     required this.onAddCourt,
     required this.onClearSearch,
   });
 
   final bool isOwner;
   final bool hasSearch;
+  final bool showSavedOnly;
   final VoidCallback onAddCourt;
   final VoidCallback onClearSearch;
 
   @override
   Widget build(BuildContext context) {
-    final title = hasSearch
-        ? 'No courts found'
-        : isOwner
-            ? 'Your first court starts here'
-            : 'No courts listed just yet';
-    final message = hasSearch
-        ? 'Try another venue name or area.'
-        : isOwner
-            ? 'Add your venue and make it easier for players to find you.'
-            : 'Local venues will show up here as soon as they join.';
+    final title = showSavedOnly && !hasSearch
+        ? 'No saved courts yet'
+        : hasSearch
+            ? 'No courts found'
+            : isOwner
+                ? 'Your first court starts here'
+                : 'No bookable courts yet';
+    final message = showSavedOnly && !hasSearch
+        ? 'Tap the heart on a court to keep it here for later.'
+        : hasSearch
+            ? 'Try another venue name or area.'
+            : isOwner
+                ? 'Add your venue and make it easier for players to find you.'
+                : 'Nearby Bhaktapur venues are shown above. Bookings will be '
+                    'available here when a venue joins the app.';
     return Container(
       padding: const EdgeInsets.fromLTRB(24, 32, 24, 30),
       decoration: BoxDecoration(
@@ -687,11 +1031,11 @@ class _EmptyCourts extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 18),
-          if (hasSearch)
+          if (hasSearch || showSavedOnly)
             OutlinedButton.icon(
               onPressed: onClearSearch,
-              icon: const Icon(Icons.close),
-              label: const Text('Clear search'),
+              icon: const Icon(Icons.filter_alt_off_outlined),
+              label: const Text('Clear filters'),
             )
           else if (isOwner)
             FilledButton.icon(

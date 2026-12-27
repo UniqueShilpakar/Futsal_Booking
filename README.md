@@ -8,6 +8,8 @@ MySQL is not required.
 
 - Player and venue-owner registration and login
 - Search courts by venue name or area
+- Discover mapped futsal venues around Bhaktapur and open their map listings
+- Save favourite courts locally and sort bookable courts by price
 - Owners list courts with hourly prices
 - Players browse dates and book available hourly slots
 - Owners approve booking requests; players and owners can cancel bookings
@@ -80,3 +82,17 @@ flutter run --dart-define=API=http://YOUR_PC_IP:8080
 
 Use HTTPS for production and for iOS devices. Flutter Web is not currently
 supported.
+
+## Nearby Bhaktapur listings and image credits
+
+The nearby directory currently includes Khwopa Futsal, Healthy Futsal Pvt. Ltd.,
+and Bhaktapur Futsal, based on their mapped names and locations in
+[OpenStreetMap](https://www.openstreetmap.org/copyright). Listings can be
+incomplete or outdated; use the map links to check current photos and details.
+These places are informational and are not bookable in the app unless their
+owners create a Futsal Booking listing.
+
+The court photograph is illustrative and is not a photograph of any listed
+Bhaktapur venue: “Futsal court” by [Kai Hendry](https://www.flickr.com/photos/16105436@N00/8169315128),
+licensed under [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/).
+Venue-specific photos are opened through the map listing.
