@@ -9,7 +9,7 @@ class AuthRepository {
       '/login',
       data: {'email': email, 'password': password},
     );
-    _saveSession(response.data, email);
+    await _saveSession(response.data, email);
   }
 
   Future<void> register({
@@ -27,12 +27,12 @@ class AuthRepository {
         'role': role,
       },
     );
-    _saveSession(response.data, email);
+    await _saveSession(response.data, email);
   }
 
-  void _saveSession(dynamic response, String email) {
+  Future<void> _saveSession(dynamic response, String email) async {
     final data = Map<String, dynamic>.from(response as Map);
-    setSession(
+    await setSession(
       token: data['token'] as String,
       role: data['role'] as String,
       email: email.trim().toLowerCase(),

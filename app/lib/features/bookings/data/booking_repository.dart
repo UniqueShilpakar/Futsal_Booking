@@ -38,6 +38,10 @@ class BookingRepository {
     await dio.put<void>('/bookings/$bookingId/approve');
   }
 
+  Future<void> rejectBooking(int bookingId) async {
+    await dio.put<void>('/bookings/$bookingId/reject');
+  }
+
   Future<void> cancelBooking(int bookingId) async {
     await dio.delete<void>('/bookings/$bookingId');
   }

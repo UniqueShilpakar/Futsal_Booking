@@ -1,7 +1,9 @@
+import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 const _configuredApiBaseUrl = String.fromEnvironment('API');
 
@@ -23,19 +25,58 @@ final dio = Dio(
 String currentRole = 'player';
 String currentEmail = '';
 String? sessionToken;
+const _secureStorage = FlutterSecureStorage();
+const _sessionStorageKey = 'futsal_session';
 
-void setSession({
-  required String token,
-  required String role,
-  required String email,
-}) {
+Future<bool> restoreSession() async {
+  final storedSession = await _secureStorage.read(key: _sessionStorageKey);
+  if (storedSession == null) return false;
+
+  final data = Map<String, dynamic>.from(
+    jsonDecode(storedSession) as Map,
+  );
+  final token = data['token'];
+  final role = data['role'];
+  final email = data['email'];
+  if (token is! String ||
+      token.isEmpty ||
+      role is! String ||
+      !{'player', 'owner'}.contains(role) ||
+      email is! String ||
+      email.isEmpty) {
+    await clearSession();
+    return false;
+  }
+
   sessionToken = token;
   currentRole = role;
   currentEmail = email;
   dio.options.headers['Authorization'] = 'Bearer $token';
+  return true;
 }
 
-void clearSession() {
+Future<void> setSession({
+  required String token,
+  required String role,
+  required String email,
+}) async {
+  final normalizedEmail = email.trim().toLowerCase();
+  await _secureStorage.write(
+    key: _sessionStorageKey,
+    value: jsonEncode({
+      'token': token,
+      'role': role,
+      'email': normalizedEmail,
+    }),
+  );
+  sessionToken = token;
+  currentRole = role;
+  currentEmail = normalizedEmail;
+  dio.options.headers['Authorization'] = 'Bearer $token';
+}
+
+Future<void> clearSession() async {
+  await _secureStorage.delete(key: _sessionStorageKey);
   sessionToken = null;
   currentRole = 'player';
   currentEmail = '';

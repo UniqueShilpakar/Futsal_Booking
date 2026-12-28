@@ -15,8 +15,14 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _selectedTab = 0;
 
-  void _signOut() {
-    clearSession();
+  Future<void> _signOut() async {
+    try {
+      await clearSession();
+    } catch (error) {
+      if (mounted) showMessage(context, errorText(error));
+      return;
+    }
+    if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute<void>(builder: (_) => const LoginScreen()),
       (_) => false,

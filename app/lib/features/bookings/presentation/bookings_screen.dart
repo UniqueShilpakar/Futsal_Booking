@@ -46,6 +46,14 @@ class _BookingsScreenState extends State<BookingsScreen> {
     });
   }
 
+  Future<void> _reject(int id) async {
+    await runWithError(context, () async {
+      await _repository.rejectBooking(id);
+      if (mounted) showMessage(context, 'Booking request rejected.');
+      await _loadBookings();
+    });
+  }
+
   Future<void> _cancel(int id) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -268,14 +276,28 @@ class _BookingsScreenState extends State<BookingsScreen> {
                                             ),
                                             label: const Text('Approve'),
                                           ),
-                                        TextButton.icon(
-                                          onPressed: () => _cancel(booking.id),
-                                          icon: const Icon(
-                                            Icons.close,
-                                            size: 18,
+                                        if (currentRole == 'owner' &&
+                                            booking.status == 'pending')
+                                          TextButton.icon(
+                                            onPressed: () =>
+                                                _reject(booking.id),
+                                            icon: const Icon(
+                                              Icons.block_outlined,
+                                              size: 18,
+                                            ),
+                                            label: const Text('Reject'),
                                           ),
-                                          label: const Text('Cancel'),
-                                        ),
+                                        if (booking.status == 'pending' ||
+                                            booking.status == 'approved')
+                                          TextButton.icon(
+                                            onPressed: () =>
+                                                _cancel(booking.id),
+                                            icon: const Icon(
+                                              Icons.close,
+                                              size: 18,
+                                            ),
+                                            label: const Text('Cancel'),
+                                          ),
                                       ],
                                     ),
                                   ],
@@ -295,14 +317,35 @@ class _StatusBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final approved = status == 'approved';
+    final rejected = status == 'rejected';
+    final cancelled = status == 'cancelled';
     final color = approved
         ? Theme.of(context).colorScheme.primary
-        : const Color(0xFF9A6500);
+        : rejected
+            ? Theme.of(context).colorScheme.error
+            : cancelled
+                ? Theme.of(context).colorScheme.onSurfaceVariant
+                : const Color(0xFF9A6500);
+    final background = approved
+        ? const Color(0xFFE8F3DF)
+        : rejected
+            ? const Color(0xFFFFE9E7)
+            : cancelled
+                ? const Color(0xFFE9ECE7)
+                : const Color(0xFFFFF1D7);
+    final icon = approved
+        ? Icons.check_circle_outline
+        : rejected
+            ? Icons.block_outlined
+            : cancelled
+                ? Icons.cancel_outlined
+                : Icons.hourglass_top_rounded;
+    final label = status == 'pending'
+        ? 'Awaiting approval'
+        : status[0].toUpperCase() + status.substring(1);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: approved
-            ? const Color(0xFFE8F3DF)
-            : const Color(0xFFFFF1D7),
+        color: background,
         borderRadius: BorderRadius.circular(30),
       ),
       child: Padding(
@@ -310,16 +353,10 @@ class _StatusBadge extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              approved
-                  ? Icons.check_circle_outline
-                  : Icons.hourglass_top_rounded,
-              size: 14,
-              color: color,
-            ),
+            Icon(icon, size: 14, color: color),
             const SizedBox(width: 5),
             Text(
-              status[0].toUpperCase() + status.substring(1),
+              label,
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: color,
                     fontWeight: FontWeight.bold,

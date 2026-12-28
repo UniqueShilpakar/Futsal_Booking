@@ -74,15 +74,17 @@ class _CourtsScreenState extends State<CourtsScreen> {
     }
   }
 
-  Future<void> _addCourt() async {
+  Future<void> _editCourt([Court? existing]) async {
     final formKey = GlobalKey<FormState>();
-    final name = TextEditingController();
-    final area = TextEditingController();
-    final price = TextEditingController();
+    final name = TextEditingController(text: existing?.name ?? '');
+    final area = TextEditingController(text: existing?.area ?? '');
+    final price = TextEditingController(
+      text: existing == null ? '' : '${existing.price}',
+    );
     final shouldSave = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('List your court'),
+        title: Text(existing == null ? 'List your court' : 'Edit your court'),
         content: Form(
           key: formKey,
           child: Column(
@@ -131,7 +133,7 @@ class _CourtsScreenState extends State<CourtsScreen> {
                 Navigator.pop(dialogContext, true);
               }
             },
-            child: const Text('Add court'),
+            child: Text(existing == null ? 'Add court' : 'Save changes'),
           ),
         ],
       ),
@@ -144,17 +146,60 @@ class _CourtsScreenState extends State<CourtsScreen> {
     }
 
     await runWithError(context, () async {
-      await _repository.createCourt(
-        name: name.text.trim(),
-        area: area.text.trim(),
-        price: int.parse(price.text),
-      );
-      if (mounted) showMessage(context, 'Court added successfully.');
+      if (existing == null) {
+        await _repository.createCourt(
+          name: name.text.trim(),
+          area: area.text.trim(),
+          price: int.parse(price.text),
+        );
+      } else {
+        await _repository.updateCourt(
+          courtId: existing.id,
+          name: name.text.trim(),
+          area: area.text.trim(),
+          price: int.parse(price.text),
+        );
+      }
+      if (mounted) {
+        showMessage(
+          context,
+          existing == null ? 'Court added successfully.' : 'Court updated.',
+        );
+      }
       await _loadCourts();
     });
     name.dispose();
     area.dispose();
     price.dispose();
+  }
+
+  Future<void> _deleteCourt(Court court) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Remove this court?'),
+        content: Text(
+          '${court.name} will no longer appear in court search. '
+          'Existing booking history will be kept.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Keep court'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Remove court'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await runWithError(context, () async {
+      await _repository.deleteCourt(court.id);
+      if (mounted) showMessage(context, 'Court removed. Booking history kept.');
+      await _loadCourts();
+    });
   }
 
   Future<void> _openCourt(Court court) async {
@@ -308,7 +353,7 @@ class _CourtsScreenState extends State<CourtsScreen> {
                     if (isOwner) ...[
                       const SizedBox(width: 12),
                       FilledButton.icon(
-                        onPressed: _addCourt,
+                        onPressed: () => _editCourt(),
                         icon: const Icon(Icons.add),
                         label: const Text('Add court'),
                       ),
@@ -386,7 +431,7 @@ class _CourtsScreenState extends State<CourtsScreen> {
                     isOwner: isOwner,
                     hasSearch: _search.text.trim().isNotEmpty,
                     showSavedOnly: _showSavedOnly,
-                    onAddCourt: _addCourt,
+                    onAddCourt: () => _editCourt(),
                     onClearSearch: () {
                       _search.clear();
                       setState(() {
@@ -433,6 +478,9 @@ class _CourtsScreenState extends State<CourtsScreen> {
                                 isOwner: isOwner,
                                 isSaved: _savedCourtIds
                                     .contains(visibleCourts[index].id),
+                                onEdit: () => _editCourt(visibleCourts[index]),
+                                onDelete: () =>
+                                    _deleteCourt(visibleCourts[index]),
                                 onToggleSaved: isOwner
                                     ? null
                                     : () => _toggleSaved(visibleCourts[index]),
@@ -579,6 +627,8 @@ class _CourtCard extends StatelessWidget {
     required this.court,
     required this.isOwner,
     required this.isSaved,
+    required this.onEdit,
+    required this.onDelete,
     required this.onToggleSaved,
     required this.onTap,
   });
@@ -586,6 +636,8 @@ class _CourtCard extends StatelessWidget {
   final Court court;
   final bool isOwner;
   final bool isSaved;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
   final VoidCallback? onToggleSaved;
   final VoidCallback? onTap;
 
@@ -672,7 +724,37 @@ class _CourtCard extends StatelessWidget {
                         ),
                         const Spacer(),
                         if (isOwner)
-                          const _ListingBadge()
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const _ListingBadge(),
+                              PopupMenuButton<String>(
+                                tooltip: 'Court actions',
+                                onSelected: (action) {
+                                  if (action == 'edit') onEdit();
+                                  if (action == 'delete') onDelete();
+                                },
+                                itemBuilder: (context) => const [
+                                  PopupMenuItem(
+                                    value: 'edit',
+                                    child: ListTile(
+                                      contentPadding: EdgeInsets.zero,
+                                      leading: Icon(Icons.edit_outlined),
+                                      title: Text('Edit court'),
+                                    ),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'delete',
+                                    child: ListTile(
+                                      contentPadding: EdgeInsets.zero,
+                                      leading: Icon(Icons.delete_outline),
+                                      title: Text('Remove court'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          )
                         else
                           FilledButton.tonalIcon(
                             onPressed: onTap,

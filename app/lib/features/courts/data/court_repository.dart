@@ -27,4 +27,20 @@ class CourtRepository {
       data: {'name': name, 'area': area, 'price': price},
     );
   }
+
+  Future<void> updateCourt({
+    required int courtId,
+    required String name,
+    required String area,
+    required int price,
+  }) async {
+    await dio.put<void>(
+      '/courts/$courtId',
+      data: {'name': name, 'area': area, 'price': price},
+    );
+  }
+
+  Future<void> deleteCourt(int courtId) async {
+    await dio.delete<void>('/courts/$courtId');
+  }
 }

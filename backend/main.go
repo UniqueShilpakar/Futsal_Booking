@@ -3,7 +3,6 @@ package main
 import (
 	"log"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,20 +21,36 @@ type User struct {
 	Role     string `json:"role"` // player or owner
 }
 type Court struct {
-	ID      uint   `json:"id"`
-	OwnerID uint   `json:"owner_id"`
-	Name    string `json:"name" binding:"required"`
-	Area    string `json:"area" binding:"required"`
-	Price   int    `json:"price" binding:"gt=0"`
+	ID                uint           `json:"id"`
+	OwnerID           uint           `json:"owner_id"`
+	Name              string         `json:"name" binding:"required"`
+	Area              string         `json:"area" binding:"required"`
+	Price             int            `json:"price" binding:"gt=0"`
+	OpenHour          int            `json:"open_hour" gorm:"default:6"`
+	CloseHour         int            `json:"close_hour" gorm:"default:20"`
+	EveningStartHour  int            `json:"evening_start_hour" gorm:"default:17"`
+	EveningSurcharge  int            `json:"evening_surcharge" gorm:"default:0"`
+	SaturdaySurcharge int            `json:"saturday_surcharge" gorm:"default:0"`
+	DeletedAt         gorm.DeletedAt `gorm:"index" json:"-"`
 }
 type Booking struct {
-	ID      uint   `json:"id"`
-	UserID  uint   `json:"user_id"`
-	CourtID uint   `gorm:"uniqueIndex:slot" json:"court_id"`
-	Date    string `gorm:"size:10;uniqueIndex:slot" json:"date"`
-	Hour    int    `gorm:"uniqueIndex:slot" json:"hour"`
-	Status  string `json:"status"`
-	Court   Court  `json:"court"`
+	ID        uint   `json:"id"`
+	UserID    uint   `json:"user_id"`
+	CourtID   uint   `json:"court_id"`
+	Date      string `gorm:"size:10" json:"date"`
+	Hour      int    `json:"hour"`
+	Amount    int    `json:"amount"`
+	Status    string `json:"status"`
+	Court     Court  `json:"court"`
+}
+type Notification struct {
+	ID        uint       `json:"id"`
+	UserID    uint       `json:"user_id" gorm:"index"`
+	BookingID uint       `json:"booking_id"`
+	Title     string     `json:"title"`
+	Body      string     `json:"body"`
+	ReadAt    *time.Time `json:"read_at"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
 var db *gorm.DB
@@ -97,13 +112,13 @@ func auth(c *gin.Context) {
 }
 
 func addCourt(c *gin.Context) {
-	var court Court
 	if c.GetString("role") != "owner" {
 		fail(c, 403, "Owners only")
 		return
 	}
-	if c.ShouldBindJSON(&court) != nil {
-		fail(c, 400, "Name, area and price are required")
+	var court Court
+	if c.ShouldBindJSON(&court) != nil || !validCourtHours(court) {
+		fail(c, 400, "Enter a name, area, price, valid opening hours and non-negative surcharges")
 		return
 	}
 	court.ID, court.OwnerID = 0, c.GetUint("id")
@@ -112,6 +127,87 @@ func addCourt(c *gin.Context) {
 		return
 	}
 	c.JSON(201, court)
+}
+
+func updateCourt(c *gin.Context) {
+	if c.GetString("role") != "owner" {
+		fail(c, 403, "Owners only")
+		return
+	}
+	var input struct {
+		Name              string `json:"name" binding:"required"`
+		Area              string `json:"area" binding:"required"`
+		Price             int    `json:"price" binding:"gt=0"`
+		OpenHour          int    `json:"open_hour"`
+		CloseHour         int    `json:"close_hour"`
+		EveningStartHour  int    `json:"evening_start_hour"`
+		EveningSurcharge  int    `json:"evening_surcharge"`
+		SaturdaySurcharge int    `json:"saturday_surcharge"`
+	}
+	if c.ShouldBindJSON(&input) != nil || !validCourtHours(Court{
+		OpenHour: input.OpenHour, CloseHour: input.CloseHour,
+		EveningStartHour: input.EveningStartHour,
+		EveningSurcharge: input.EveningSurcharge,
+		SaturdaySurcharge: input.SaturdaySurcharge,
+	}) {
+		fail(c, 400, "Enter a name, area, price, valid opening hours and non-negative surcharges")
+		return
+	}
+
+	var court Court
+	if err := db.Where("owner_id = ?", c.GetUint("id")).
+		First(&court, c.Param("id")).Error; err != nil {
+		fail(c, 404, "Court not found")
+		return
+	}
+	court.Name, court.Area, court.Price = input.Name, input.Area, input.Price
+	court.OpenHour, court.CloseHour = input.OpenHour, input.CloseHour
+	court.EveningStartHour, court.EveningSurcharge = input.EveningStartHour, input.EveningSurcharge
+	court.SaturdaySurcharge = input.SaturdaySurcharge
+	if err := db.Save(&court).Error; err != nil {
+		fail(c, 500, "Could not update court")
+		return
+	}
+	c.JSON(200, court)
+}
+
+func deleteCourt(c *gin.Context) {
+	if c.GetString("role") != "owner" {
+		fail(c, 403, "Owners only")
+		return
+	}
+	result := db.Where("owner_id = ?", c.GetUint("id")).
+		Delete(&Court{}, c.Param("id"))
+	if result.Error != nil {
+		fail(c, 500, "Could not remove court")
+		return
+	}
+	if result.RowsAffected == 0 {
+		fail(c, 404, "Court not found")
+		return
+	}
+	c.Status(204)
+}
+
+func validCourtHours(court Court) bool {
+	return court.OpenHour >= 0 &&
+		court.CloseHour <= 23 &&
+		court.OpenHour <= court.CloseHour &&
+		court.EveningStartHour >= court.OpenHour &&
+		court.EveningStartHour <= court.CloseHour &&
+		court.EveningSurcharge >= 0 &&
+		court.SaturdaySurcharge >= 0
+}
+
+func bookingPrice(court Court, day time.Time, hour int) int {
+	price := court.Price
+	if hour >= court.EveningStartHour {
+		price += court.EveningSurcharge
+	}
+	if day.Weekday() == time.Saturday {
+		price += court.SaturdaySurcharge
+	}
+	return price
 }
 
 func book(c *gin.Context) {
@@ -125,29 +221,131 @@ func book(c *gin.Context) {
 		return
 	}
 	day, err := time.ParseInLocation("2006-01-02", in.Date, nepal)
-	if err != nil || in.Hour < 6 || in.Hour > 20 || day.Add(time.Duration(in.Hour)*time.Hour).Before(time.Now()) {
-		fail(c, 400, "Pick a future slot between 6:00 and 20:00")
+	if err != nil {
+		fail(c, 400, "Pick a valid future booking date")
 		return
 	}
-	if db.First(&Court{}, in.CourtID).Error != nil {
+	var court Court
+	if db.First(&court, in.CourtID).Error != nil {
 		fail(c, 404, "Court not found")
 		return
 	}
-	b := Booking{UserID: c.GetUint("id"), CourtID: in.CourtID, Date: in.Date, Hour: in.Hour, Status: "pending"}
-	// The unique index "slot" rejects a double booking, even for simultaneous requests.
-	if db.Omit("Court").Create(&b).Error != nil {
-		fail(c, 409, "That slot is already taken")
+	if in.Hour < court.OpenHour || in.Hour > court.CloseHour ||
+		day.Add(time.Duration(in.Hour)*time.Hour).Before(time.Now()) {
+		fail(c, 400, "Pick an available future slot during this court's opening hours")
 		return
 	}
+	b := Booking{
+		UserID: c.GetUint("id"), CourtID: in.CourtID, Date: in.Date,
+		Hour: in.Hour, Amount: bookingPrice(court, day, in.Hour), Status: "pending",
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Omit("Court").Create(&b).Error; err != nil {
+			return err
+		}
+		return tx.Create(&Notification{
+			UserID: court.OwnerID, BookingID: b.ID,
+			Title: "New booking request",
+			Body:  court.Name + " has a booking request for " + in.Date + " at " + timeFromHour(in.Hour),
+		}).Error
+	})
+	if err != nil {
+		fail(c, 409, "That slot is unavailable or the request could not be saved")
+		return
+	}
+	b.Court = court
 	c.JSON(201, b)
+}
+
+func timeFromHour(hour int) string {
+	return time.Date(2000, 1, 1, hour, 0, 0, 0, time.UTC).Format("15:04")
 }
 
 // Players see their own bookings; owners see bookings for their courts.
 func scope(c *gin.Context) *gorm.DB {
 	if c.GetString("role") == "owner" {
-		return db.Where("court_id IN (?)", db.Model(&Court{}).Select("id").Where("owner_id = ?", c.GetUint("id")))
+		return db.Where(
+			"court_id IN (?)",
+			db.Unscoped().Model(&Court{}).Select("id").
+				Where("owner_id = ?", c.GetUint("id")),
+		)
 	}
 	return db.Where("user_id = ?", c.GetUint("id"))
+}
+
+func changeBookingStatus(c *gin.Context, status string) {
+	if c.GetString("role") != "owner" {
+		fail(c, 403, "Owners only")
+		return
+	}
+	var booking Booking
+	err := db.Transaction(func(tx *gorm.DB) error {
+		result := scope(c).Session(&gorm.Session{NewDB: true})
+		if c.GetString("role") == "owner" {
+			result = tx.Where(
+				"court_id IN (?)",
+				tx.Unscoped().Model(&Court{}).Select("id").
+					Where("owner_id = ?", c.GetUint("id")),
+			)
+		}
+		updated := result.Where("id = ? AND status = ?", c.Param("id"), "pending").
+			Model(&Booking{}).Updates(map[string]any{"status": status})
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		if err := tx.Preload("Court", func(query *gorm.DB) *gorm.DB {
+			return query.Unscoped()
+		}).First(&booking, c.Param("id")).Error; err != nil {
+			return err
+		}
+		body := "Your booking for " + booking.Court.Name + " on " +
+			booking.Date + " at " + timeFromHour(booking.Hour) + " was " + status + "."
+		return tx.Create(&Notification{
+			UserID: booking.UserID, BookingID: booking.ID,
+			Title: "Booking " + status, Body: body,
+		}).Error
+	})
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			fail(c, 409, "Booking is no longer pending or was not found")
+		} else {
+			fail(c, 500, "Could not update booking")
+		}
+		return
+	}
+	c.Status(204)
+}
+
+func cancelBooking(c *gin.Context) {
+	result := scope(c).
+		Where("id = ? AND status IN ?", c.Param("id"), []string{"pending", "approved"}).
+		Model(&Booking{}).
+		Update("status", "cancelled")
+	if result.Error != nil {
+		fail(c, 500, "Could not cancel booking")
+		return
+	}
+	if result.RowsAffected == 0 {
+		fail(c, 409, "Booking is no longer active or was not found")
+		return
+	}
+	c.Status(204)
+}
+
+func migrateDatabase(database *gorm.DB) error {
+	if err := database.AutoMigrate(&User{}, &Court{}, &Booking{}, &Notification{}); err != nil {
+		return err
+	}
+	if err := database.Exec("DROP INDEX IF EXISTS slot").Error; err != nil {
+		return err
+	}
+	return database.Exec(
+		"CREATE UNIQUE INDEX slot ON bookings(court_id, date, hour) " +
+			"WHERE status NOT IN ('cancelled', 'rejected')",
+	).Error
 }
 
 func main() {
@@ -164,7 +362,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err = db.AutoMigrate(&User{}, &Court{}, &Booking{}); err != nil {
+	if err = migrateDatabase(db); err != nil {
 		log.Fatal(err)
 	}
 
@@ -174,33 +372,103 @@ func main() {
 	a := r.Group("/", auth)
 	a.GET("/courts", func(c *gin.Context) {
 		list := []Court{}
-		db.Find(&list)
+		query := db.Model(&Court{})
+		if c.GetString("role") == "owner" {
+			query = query.Where("owner_id = ?", c.GetUint("id"))
+		}
+		query.Find(&list)
 		c.JSON(200, list)
 	})
 	a.POST("/courts", addCourt)
+	a.PUT("/courts/:id", updateCourt)
+	a.DELETE("/courts/:id", deleteCourt)
 	a.GET("/courts/:id/booked", func(c *gin.Context) {
 		hours := []int{}
-		db.Model(&Booking{}).Where("court_id = ? AND date = ?", c.Param("id"), c.Query("date")).Pluck("hour", &hours)
+		db.Model(&Booking{}).
+			Where("court_id = ? AND date = ? AND status NOT IN ?",
+				c.Param("id"), c.Query("date"), []string{"cancelled", "rejected"}).
+			Pluck("hour", &hours)
 		c.JSON(200, hours)
 	})
 	a.POST("/bookings", book)
 	a.GET("/bookings", func(c *gin.Context) {
 		list := []Booking{}
-		scope(c).Preload("Court").Order("date, hour").Find(&list)
+		scope(c).Preload("Court", func(tx *gorm.DB) *gorm.DB {
+			return tx.Unscoped()
+		}).Order("date, hour").Find(&list)
 		c.JSON(200, list)
 	})
-	a.PUT("/bookings/:id/approve", func(c *gin.Context) {
-		id, _ := strconv.Atoi(c.Param("id"))
-		if c.GetString("role") != "owner" || scope(c).Model(&Booking{}).Where("id = ?", id).Update("status", "approved").Error != nil {
-			fail(c, 403, "Not allowed")
+	a.GET("/owner/dashboard", func(c *gin.Context) {
+		if c.GetString("role") != "owner" {
+			fail(c, 403, "Owners only")
+			return
+		}
+		today := time.Now().In(nepal).Format("2006-01-02")
+		monthStart := time.Now().In(nepal).Format("2006-01") + "-01"
+		var todayBookings []Booking
+		if err := scope(c).Where("date = ? AND status NOT IN ?", today,
+			[]string{"cancelled", "rejected"}).
+			Preload("Court", func(tx *gorm.DB) *gorm.DB { return tx.Unscoped() }).
+			Order("hour").Find(&todayBookings).Error; err != nil {
+			fail(c, 500, "Could not load today's bookings")
+			return
+		}
+		var pendingCount int64
+		if err := scope(c).Model(&Booking{}).Where("status = ?", "pending").
+			Count(&pendingCount).Error; err != nil {
+			fail(c, 500, "Could not count pending bookings")
+			return
+		}
+		var monthlyEarnings int64
+		if err := scope(c).Model(&Booking{}).
+			Where("date >= ? AND date <= ? AND status = ?", monthStart, today, "approved").
+			Select("COALESCE(SUM(amount), 0)").Scan(&monthlyEarnings).Error; err != nil {
+			fail(c, 500, "Could not calculate monthly earnings")
+			return
+		}
+		c.JSON(200, gin.H{
+			"today_bookings": todayBookings,
+			"pending_count": pendingCount,
+			"monthly_earnings": monthlyEarnings,
+		})
+	})
+	a.GET("/notifications", func(c *gin.Context) {
+		var list []Notification
+		if err := db.Where("user_id = ?", c.GetUint("id")).
+			Order("created_at DESC").Limit(50).Find(&list).Error; err != nil {
+			fail(c, 500, "Could not load notifications")
+			return
+		}
+		var unreadCount int64
+		if err := db.Model(&Notification{}).
+			Where("user_id = ? AND read_at IS NULL", c.GetUint("id")).
+			Count(&unreadCount).Error; err != nil {
+			fail(c, 500, "Could not count notifications")
+			return
+		}
+		c.JSON(200, gin.H{"items": list, "unread_count": unreadCount})
+	})
+	a.PUT("/notifications/:id/read", func(c *gin.Context) {
+		now := time.Now()
+		result := db.Model(&Notification{}).
+			Where("id = ? AND user_id = ?", c.Param("id"), c.GetUint("id")).
+			Update("read_at", &now)
+		if result.Error != nil {
+			fail(c, 500, "Could not mark notification as read")
+			return
+		}
+		if result.RowsAffected == 0 {
+			fail(c, 404, "Notification not found")
 			return
 		}
 		c.Status(204)
 	})
-	a.DELETE("/bookings/:id", func(c *gin.Context) {
-		id, _ := strconv.Atoi(c.Param("id"))
-		scope(c).Where("id = ?", id).Delete(&Booking{})
-		c.Status(204)
+	a.PUT("/bookings/:id/approve", func(c *gin.Context) {
+		changeBookingStatus(c, "approved")
 	})
+	a.PUT("/bookings/:id/reject", func(c *gin.Context) {
+		changeBookingStatus(c, "rejected")
+	})
+	a.DELETE("/bookings/:id", cancelBooking)
 	log.Fatal(r.Run(":8080"))
 }
