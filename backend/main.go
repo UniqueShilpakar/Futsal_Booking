@@ -34,14 +34,14 @@ type Court struct {
 	DeletedAt         gorm.DeletedAt `gorm:"index" json:"-"`
 }
 type Booking struct {
-	ID        uint   `json:"id"`
-	UserID    uint   `json:"user_id"`
-	CourtID   uint   `json:"court_id"`
-	Date      string `gorm:"size:10" json:"date"`
-	Hour      int    `json:"hour"`
-	Amount    int    `json:"amount"`
-	Status    string `json:"status"`
-	Court     Court  `json:"court"`
+	ID      uint   `json:"id"`
+	UserID  uint   `json:"user_id"`
+	CourtID uint   `json:"court_id"`
+	Date    string `gorm:"size:10" json:"date"`
+	Hour    int    `json:"hour"`
+	Amount  int    `json:"amount"`
+	Status  string `json:"status"`
+	Court   Court  `json:"court"`
 }
 type Notification struct {
 	ID        uint       `json:"id"`
@@ -117,7 +117,14 @@ func addCourt(c *gin.Context) {
 		return
 	}
 	var court Court
-	if c.ShouldBindJSON(&court) != nil || !validCourtHours(court) {
+	if c.ShouldBindJSON(&court) != nil {
+		fail(c, 400, "Enter a name, area, price, valid opening hours and non-negative surcharges")
+		return
+	}
+	if court.OpenHour == 0 && court.CloseHour == 0 && court.EveningStartHour == 0 {
+		court.OpenHour, court.CloseHour, court.EveningStartHour = 6, 20, 17
+	}
+	if !validCourtHours(court) {
 		fail(c, 400, "Enter a name, area, price, valid opening hours and non-negative surcharges")
 		return
 	}
@@ -146,8 +153,8 @@ func updateCourt(c *gin.Context) {
 	}
 	if c.ShouldBindJSON(&input) != nil || !validCourtHours(Court{
 		OpenHour: input.OpenHour, CloseHour: input.CloseHour,
-		EveningStartHour: input.EveningStartHour,
-		EveningSurcharge: input.EveningSurcharge,
+		EveningStartHour:  input.EveningStartHour,
+		EveningSurcharge:  input.EveningSurcharge,
 		SaturdaySurcharge: input.SaturdaySurcharge,
 	}) {
 		fail(c, 400, "Enter a name, area, price, valid opening hours and non-negative surcharges")
@@ -250,7 +257,11 @@ func book(c *gin.Context) {
 		}).Error
 	})
 	if err != nil {
-		fail(c, 409, "That slot is unavailable or the request could not be saved")
+		if strings.Contains(strings.ToLower(err.Error()), "unique constraint") {
+			fail(c, 409, "That slot is already taken")
+		} else {
+			fail(c, 500, "Could not save the booking request and owner notification")
+		}
 		return
 	}
 	b.Court = court
@@ -262,15 +273,19 @@ func timeFromHour(hour int) string {
 }
 
 // Players see their own bookings; owners see bookings for their courts.
-func scope(c *gin.Context) *gorm.DB {
+func bookingScope(database *gorm.DB, c *gin.Context) *gorm.DB {
 	if c.GetString("role") == "owner" {
-		return db.Where(
+		return database.Where(
 			"court_id IN (?)",
-			db.Unscoped().Model(&Court{}).Select("id").
+			database.Unscoped().Model(&Court{}).Select("id").
 				Where("owner_id = ?", c.GetUint("id")),
 		)
 	}
-	return db.Where("user_id = ?", c.GetUint("id"))
+	return database.Where("user_id = ?", c.GetUint("id"))
+}
+
+func scope(c *gin.Context) *gorm.DB {
+	return bookingScope(db, c)
 }
 
 func changeBookingStatus(c *gin.Context, status string) {
@@ -280,15 +295,8 @@ func changeBookingStatus(c *gin.Context, status string) {
 	}
 	var booking Booking
 	err := db.Transaction(func(tx *gorm.DB) error {
-		result := scope(c).Session(&gorm.Session{NewDB: true})
-		if c.GetString("role") == "owner" {
-			result = tx.Where(
-				"court_id IN (?)",
-				tx.Unscoped().Model(&Court{}).Select("id").
-					Where("owner_id = ?", c.GetUint("id")),
-			)
-		}
-		updated := result.Where("id = ? AND status = ?", c.Param("id"), "pending").
+		updated := bookingScope(tx, c).
+			Where("id = ? AND status = ?", c.Param("id"), "pending").
 			Model(&Booking{}).Updates(map[string]any{"status": status})
 		if updated.Error != nil {
 			return updated.Error
@@ -348,6 +356,74 @@ func migrateDatabase(database *gorm.DB) error {
 	).Error
 }
 
+func ownerDashboard(c *gin.Context) {
+	if c.GetString("role") != "owner" {
+		fail(c, 403, "Owners only")
+		return
+	}
+	today := time.Now().In(nepal).Format("2006-01-02")
+	monthStart := time.Now().In(nepal).Format("2006-01") + "-01"
+	var todayBookings []Booking
+	if err := scope(c).Where("date = ? AND status NOT IN ?", today,
+		[]string{"cancelled", "rejected"}).
+		Preload("Court", func(tx *gorm.DB) *gorm.DB { return tx.Unscoped() }).
+		Order("hour").Find(&todayBookings).Error; err != nil {
+		fail(c, 500, "Could not load today's bookings")
+		return
+	}
+	var pendingCount int64
+	if err := scope(c).Model(&Booking{}).Where("status = ?", "pending").
+		Count(&pendingCount).Error; err != nil {
+		fail(c, 500, "Could not count pending bookings")
+		return
+	}
+	var monthlyEarnings int64
+	if err := scope(c).Model(&Booking{}).
+		Where("date >= ? AND date <= ? AND status = ?", monthStart, today, "approved").
+		Select("COALESCE(SUM(amount), 0)").Scan(&monthlyEarnings).Error; err != nil {
+		fail(c, 500, "Could not calculate monthly earnings")
+		return
+	}
+	c.JSON(200, gin.H{
+		"today_bookings":   todayBookings,
+		"pending_count":    pendingCount,
+		"monthly_earnings": monthlyEarnings,
+	})
+}
+
+func listNotifications(c *gin.Context) {
+	var list []Notification
+	if err := db.Where("user_id = ?", c.GetUint("id")).
+		Order("created_at DESC").Limit(50).Find(&list).Error; err != nil {
+		fail(c, 500, "Could not load notifications")
+		return
+	}
+	var unreadCount int64
+	if err := db.Model(&Notification{}).
+		Where("user_id = ? AND read_at IS NULL", c.GetUint("id")).
+		Count(&unreadCount).Error; err != nil {
+		fail(c, 500, "Could not count notifications")
+		return
+	}
+	c.JSON(200, gin.H{"items": list, "unread_count": unreadCount})
+}
+
+func markNotificationRead(c *gin.Context) {
+	now := time.Now()
+	result := db.Model(&Notification{}).
+		Where("id = ? AND user_id = ?", c.Param("id"), c.GetUint("id")).
+		Update("read_at", &now)
+	if result.Error != nil {
+		fail(c, 500, "Could not mark notification as read")
+		return
+	}
+	if result.RowsAffected == 0 {
+		fail(c, 404, "Notification not found")
+		return
+	}
+	c.Status(204)
+}
+
 func main() {
 	secret = []byte(os.Getenv("JWT_SECRET"))
 	if len(secret) < 16 {
@@ -398,71 +474,9 @@ func main() {
 		}).Order("date, hour").Find(&list)
 		c.JSON(200, list)
 	})
-	a.GET("/owner/dashboard", func(c *gin.Context) {
-		if c.GetString("role") != "owner" {
-			fail(c, 403, "Owners only")
-			return
-		}
-		today := time.Now().In(nepal).Format("2006-01-02")
-		monthStart := time.Now().In(nepal).Format("2006-01") + "-01"
-		var todayBookings []Booking
-		if err := scope(c).Where("date = ? AND status NOT IN ?", today,
-			[]string{"cancelled", "rejected"}).
-			Preload("Court", func(tx *gorm.DB) *gorm.DB { return tx.Unscoped() }).
-			Order("hour").Find(&todayBookings).Error; err != nil {
-			fail(c, 500, "Could not load today's bookings")
-			return
-		}
-		var pendingCount int64
-		if err := scope(c).Model(&Booking{}).Where("status = ?", "pending").
-			Count(&pendingCount).Error; err != nil {
-			fail(c, 500, "Could not count pending bookings")
-			return
-		}
-		var monthlyEarnings int64
-		if err := scope(c).Model(&Booking{}).
-			Where("date >= ? AND date <= ? AND status = ?", monthStart, today, "approved").
-			Select("COALESCE(SUM(amount), 0)").Scan(&monthlyEarnings).Error; err != nil {
-			fail(c, 500, "Could not calculate monthly earnings")
-			return
-		}
-		c.JSON(200, gin.H{
-			"today_bookings": todayBookings,
-			"pending_count": pendingCount,
-			"monthly_earnings": monthlyEarnings,
-		})
-	})
-	a.GET("/notifications", func(c *gin.Context) {
-		var list []Notification
-		if err := db.Where("user_id = ?", c.GetUint("id")).
-			Order("created_at DESC").Limit(50).Find(&list).Error; err != nil {
-			fail(c, 500, "Could not load notifications")
-			return
-		}
-		var unreadCount int64
-		if err := db.Model(&Notification{}).
-			Where("user_id = ? AND read_at IS NULL", c.GetUint("id")).
-			Count(&unreadCount).Error; err != nil {
-			fail(c, 500, "Could not count notifications")
-			return
-		}
-		c.JSON(200, gin.H{"items": list, "unread_count": unreadCount})
-	})
-	a.PUT("/notifications/:id/read", func(c *gin.Context) {
-		now := time.Now()
-		result := db.Model(&Notification{}).
-			Where("id = ? AND user_id = ?", c.Param("id"), c.GetUint("id")).
-			Update("read_at", &now)
-		if result.Error != nil {
-			fail(c, 500, "Could not mark notification as read")
-			return
-		}
-		if result.RowsAffected == 0 {
-			fail(c, 404, "Notification not found")
-			return
-		}
-		c.Status(204)
-	})
+	a.GET("/owner/dashboard", ownerDashboard)
+	a.GET("/notifications", listNotifications)
+	a.PUT("/notifications/:id/read", markNotificationRead)
 	a.PUT("/bookings/:id/approve", func(c *gin.Context) {
 		changeBookingStatus(c, "approved")
 	})

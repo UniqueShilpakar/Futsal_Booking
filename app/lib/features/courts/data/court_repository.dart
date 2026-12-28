@@ -21,10 +21,24 @@ class CourtRepository {
     required String name,
     required String area,
     required int price,
+    required int openHour,
+    required int closeHour,
+    required int eveningStartHour,
+    required int eveningSurcharge,
+    required int saturdaySurcharge,
   }) async {
     await dio.post<void>(
       '/courts',
-      data: {'name': name, 'area': area, 'price': price},
+      data: {
+        'name': name,
+        'area': area,
+        'price': price,
+        'open_hour': openHour,
+        'close_hour': closeHour,
+        'evening_start_hour': eveningStartHour,
+        'evening_surcharge': eveningSurcharge,
+        'saturday_surcharge': saturdaySurcharge,
+      },
     );
   }
 
@@ -33,10 +47,24 @@ class CourtRepository {
     required String name,
     required String area,
     required int price,
+    required int openHour,
+    required int closeHour,
+    required int eveningStartHour,
+    required int eveningSurcharge,
+    required int saturdaySurcharge,
   }) async {
     await dio.put<void>(
       '/courts/$courtId',
-      data: {'name': name, 'area': area, 'price': price},
+      data: {
+        'name': name,
+        'area': area,
+        'price': price,
+        'open_hour': openHour,
+        'close_hour': closeHour,
+        'evening_start_hour': eveningStartHour,
+        'evening_surcharge': eveningSurcharge,
+        'saturday_surcharge': saturdaySurcharge,
+      },
     );
   }
 

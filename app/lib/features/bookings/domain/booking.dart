@@ -7,6 +7,7 @@ class Booking {
     required this.hour,
     required this.status,
     required this.court,
+    required this.amount,
   });
 
   final int id;
@@ -14,6 +15,7 @@ class Booking {
   final int hour;
   final String status;
   final Court court;
+  final int amount;
 
   factory Booking.fromJson(Map<String, dynamic> json) => Booking(
         id: (json['id'] as num).toInt(),
@@ -23,5 +25,6 @@ class Booking {
         court: Court.fromJson(
           Map<String, dynamic>.from(json['court'] as Map),
         ),
+        amount: (json['amount'] as num?)?.toInt() ?? 0,
       );
 }

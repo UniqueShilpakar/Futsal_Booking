@@ -81,45 +81,148 @@ class _CourtsScreenState extends State<CourtsScreen> {
     final price = TextEditingController(
       text: existing == null ? '' : '${existing.price}',
     );
+    final eveningSurcharge = TextEditingController(
+      text: '${existing?.eveningSurcharge ?? 0}',
+    );
+    final saturdaySurcharge = TextEditingController(
+      text: '${existing?.saturdaySurcharge ?? 0}',
+    );
+    var openHour = existing?.openHour ?? 6;
+    var closeHour = existing?.closeHour ?? 20;
+    var eveningStartHour = existing?.eveningStartHour ?? 17;
+    final openHours = List<int>.generate(24, (index) => index);
     final shouldSave = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(existing == null ? 'List your court' : 'Edit your court'),
         content: Form(
           key: formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                controller: name,
-                decoration: const InputDecoration(labelText: 'Court name'),
-                validator: (value) => value == null || value.trim().isEmpty
-                    ? 'Enter a court name'
-                    : null,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: area,
-                decoration: const InputDecoration(labelText: 'Area or city'),
-                validator: (value) => value == null || value.trim().isEmpty
-                    ? 'Enter a location'
-                    : null,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: price,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Price per hour (Rs)',
+          child: SizedBox(
+            width: 420,
+            height: 480,
+            child: ListView(
+              children: [
+                TextFormField(
+                  controller: name,
+                  decoration: const InputDecoration(labelText: 'Court name'),
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? 'Enter a court name'
+                      : null,
                 ),
-                validator: (value) {
-                  final amount = int.tryParse(value ?? '');
-                  return amount == null || amount <= 0
-                      ? 'Enter a price above zero'
-                      : null;
-                },
-              ),
-            ],
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: area,
+                  decoration: const InputDecoration(labelText: 'Area or city'),
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? 'Enter a location'
+                      : null,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: price,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Price per hour (Rs)',
+                  ),
+                  validator: (value) {
+                    final amount = int.tryParse(value ?? '');
+                    return amount == null || amount <= 0
+                        ? 'Enter a price above zero'
+                        : null;
+                  },
+                ),
+                const SizedBox(height: 12),
+                StatefulBuilder(
+                  builder: (context, setDialogState) => Column(
+                    children: [
+                      DropdownButtonFormField<int>(
+                        initialValue: openHour,
+                        decoration:
+                            const InputDecoration(labelText: 'Opening time'),
+                        items: openHours
+                            .map((hour) => DropdownMenuItem(
+                                  value: hour,
+                                  child: Text(
+                                    '${hour.toString().padLeft(2, '0')}:00',
+                                  ),
+                                ))
+                            .toList(),
+                        onChanged: (value) => setDialogState(() {
+                          openHour = value!;
+                          if (eveningStartHour < openHour) {
+                            eveningStartHour = openHour;
+                          }
+                          if (closeHour < openHour) closeHour = openHour;
+                        }),
+                      ),
+                      DropdownButtonFormField<int>(
+                        initialValue: closeHour,
+                        decoration: const InputDecoration(
+                          labelText: 'Last bookable hour',
+                        ),
+                        items: openHours
+                            .where((hour) => hour >= openHour)
+                            .map((hour) => DropdownMenuItem(
+                                  value: hour,
+                                  child: Text(
+                                    '${hour.toString().padLeft(2, '0')}:00',
+                                  ),
+                                ))
+                            .toList(),
+                        onChanged: (value) => setDialogState(() {
+                          closeHour = value!;
+                          if (eveningStartHour > closeHour) {
+                            eveningStartHour = closeHour;
+                          }
+                        }),
+                      ),
+                      DropdownButtonFormField<int>(
+                        initialValue: eveningStartHour,
+                        decoration: const InputDecoration(
+                          labelText: 'Evening rate starts',
+                        ),
+                        items: openHours
+                            .where(
+                                (hour) => hour >= openHour && hour <= closeHour)
+                            .map((hour) => DropdownMenuItem(
+                                  value: hour,
+                                  child: Text(
+                                    '${hour.toString().padLeft(2, '0')}:00',
+                                  ),
+                                ))
+                            .toList(),
+                        onChanged: (value) =>
+                            setDialogState(() => eveningStartHour = value!),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: eveningSurcharge,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Evening surcharge per hour (Rs)',
+                  ),
+                  validator: _validateSurcharge,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: saturdaySurcharge,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Saturday surcharge per hour (Rs)',
+                  ),
+                  validator: _validateSurcharge,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Surcharges are added to the base price. The evening rate '
+                  'also applies on Saturdays.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
           ),
         ),
         actions: [
@@ -142,6 +245,8 @@ class _CourtsScreenState extends State<CourtsScreen> {
       name.dispose();
       area.dispose();
       price.dispose();
+      eveningSurcharge.dispose();
+      saturdaySurcharge.dispose();
       return;
     }
 
@@ -151,6 +256,11 @@ class _CourtsScreenState extends State<CourtsScreen> {
           name: name.text.trim(),
           area: area.text.trim(),
           price: int.parse(price.text),
+          openHour: openHour,
+          closeHour: closeHour,
+          eveningStartHour: eveningStartHour,
+          eveningSurcharge: int.parse(eveningSurcharge.text),
+          saturdaySurcharge: int.parse(saturdaySurcharge.text),
         );
       } else {
         await _repository.updateCourt(
@@ -158,6 +268,11 @@ class _CourtsScreenState extends State<CourtsScreen> {
           name: name.text.trim(),
           area: area.text.trim(),
           price: int.parse(price.text),
+          openHour: openHour,
+          closeHour: closeHour,
+          eveningStartHour: eveningStartHour,
+          eveningSurcharge: int.parse(eveningSurcharge.text),
+          saturdaySurcharge: int.parse(saturdaySurcharge.text),
         );
       }
       if (mounted) {
@@ -171,6 +286,13 @@ class _CourtsScreenState extends State<CourtsScreen> {
     name.dispose();
     area.dispose();
     price.dispose();
+    eveningSurcharge.dispose();
+    saturdaySurcharge.dispose();
+  }
+
+  String? _validateSurcharge(String? value) {
+    final amount = int.tryParse(value ?? '');
+    return amount == null || amount < 0 ? 'Enter zero or more' : null;
   }
 
   Future<void> _deleteCourt(Court court) async {

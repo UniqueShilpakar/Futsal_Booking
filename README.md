@@ -10,9 +10,12 @@ MySQL is not required.
 - Search courts by venue name or area
 - Discover mapped futsal venues around Bhaktapur and open their map listings
 - Save favourite courts locally and sort bookable courts by price
-- Owners list courts with hourly prices
+- Owners configure court opening hours, evening pricing, and Saturday surcharges
 - Players browse dates and book available hourly slots
+- Slot prices are snapshotted when booked, so later rate changes do not change history
 - Owners approve booking requests; players and owners can cancel bookings
+- Owners see today's schedule, pending requests, and approved booking value this month
+- In-app notifications alert owners to new requests and players to booking decisions
 - Database unique slot constraint prevents double-booking
 - Booking list is cached locally and remains readable while the API is offline
 - Responsive Material 3 UI with pitch-inspired visuals, validation, loading,

@@ -260,7 +260,7 @@ class _BookingsScreenState extends State<BookingsScreen> {
                                     Row(
                                       children: [
                                         Text(
-                                          'Rs ${booking.court.price}',
+                                          'Rs ${booking.amount > 0 ? booking.amount : booking.court.price}',
                                           style: Theme.of(context)
                                               .textTheme
                                               .labelLarge,

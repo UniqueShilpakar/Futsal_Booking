@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -279,5 +280,181 @@ func TestRejectAndCancelKeepHistoryAndReleaseSlot(t *testing.T) {
 		history[1].Status != "cancelled" ||
 		history[2].Status != "pending" {
 		t.Fatalf("expected rejected, cancelled, and active history, got %#v", history)
+	}
+	var notificationCount int64
+	if err := testDB.Model(&Notification{}).
+		Where("user_id = ?", owner.ID).Count(&notificationCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if notificationCount != 1 {
+		t.Fatalf("expected booking status notification, got %d", notificationCount)
+	}
+}
+
+func TestCourtHoursPricingAndBookingNotifications(t *testing.T) {
+	testDB, err := gorm.Open(
+		sqlite.Open(filepath.Join(t.TempDir(), "test.db")),
+		&gorm.Config{Logger: logger.Default.LogMode(logger.Silent)},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := testDB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	if err := migrateDatabase(testDB); err != nil {
+		t.Fatal(err)
+	}
+
+	owner := User{Name: "Court Owner", Email: "owner@example.com", Password: "hash", Role: "owner"}
+	player := User{Name: "Player", Email: "player@example.com", Password: "hash", Role: "player"}
+	if err := testDB.Create(&owner).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := testDB.Create(&player).Error; err != nil {
+		t.Fatal(err)
+	}
+	court := Court{
+		OwnerID: owner.ID, Name: "Peak Court", Area: "Bhaktapur", Price: 1000,
+		OpenHour: 9, CloseHour: 21, EveningStartHour: 18,
+		EveningSurcharge: 150, SaturdaySurcharge: 200,
+	}
+	if err := testDB.Create(&court).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	previousDB := db
+	previousMode := gin.Mode()
+	db = testDB
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() {
+		db = previousDB
+		gin.SetMode(previousMode)
+	})
+	router := gin.New()
+	ownerSession := func(c *gin.Context) {
+		c.Set("id", owner.ID)
+		c.Set("role", "owner")
+	}
+	playerSession := func(c *gin.Context) {
+		c.Set("id", player.ID)
+		c.Set("role", "player")
+	}
+	router.POST("/bookings", playerSession, book)
+	router.GET("/owner/dashboard", ownerSession, ownerDashboard)
+	router.GET("/notifications", ownerSession, listNotifications)
+	router.PUT("/notifications/:id/read", ownerSession, markNotificationRead)
+
+	today := time.Now().In(nepal)
+	daysToSaturday := (int(time.Saturday) - int(today.Weekday()) + 7) % 7
+	if daysToSaturday == 0 {
+		daysToSaturday = 7
+	}
+	saturday := today.AddDate(0, 0, daysToSaturday).Format("2006-01-02")
+	currentDate := today.Format("2006-01-02")
+	todayApproved := Booking{
+		UserID: player.ID, CourtID: court.ID, Date: currentDate,
+		Hour: 10, Amount: 1250, Status: "approved",
+	}
+	todayPending := Booking{
+		UserID: player.ID, CourtID: court.ID, Date: currentDate,
+		Hour: 11, Amount: 1250, Status: "pending",
+	}
+	if err := testDB.Omit("Court").Create(&todayApproved).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := testDB.Omit("Court").Create(&todayPending).Error; err != nil {
+		t.Fatal(err)
+	}
+	requestBody, err := json.Marshal(map[string]any{
+		"court_id": court.ID,
+		"date":     saturday,
+		"hour":     19,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(
+		http.MethodPost, "/bookings", bytes.NewReader(requestBody),
+	))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("expected booking during open hours, got %d: %s", response.Code, response.Body.String())
+	}
+	var booked Booking
+	if err := json.Unmarshal(response.Body.Bytes(), &booked); err != nil {
+		t.Fatal(err)
+	}
+	if booked.Amount != 1350 {
+		t.Fatalf("expected base plus evening and Saturday surcharge (1350), got %d", booked.Amount)
+	}
+	var notificationCount int64
+	if err := testDB.Model(&Notification{}).
+		Where("user_id = ? AND booking_id = ?", owner.ID, booked.ID).
+		Count(&notificationCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if notificationCount != 1 {
+		t.Fatalf("expected owner to receive request notification, got %d", notificationCount)
+	}
+	var notification Notification
+	if err := testDB.Where("user_id = ? AND booking_id = ?", owner.ID, booked.ID).
+		First(&notification).Error; err != nil {
+		t.Fatal(err)
+	}
+	inboxResponse := httptest.NewRecorder()
+	router.ServeHTTP(inboxResponse, httptest.NewRequest(
+		http.MethodGet, "/notifications", nil,
+	))
+	var inbox map[string]any
+	if err := json.Unmarshal(inboxResponse.Body.Bytes(), &inbox); err != nil {
+		t.Fatal(err)
+	}
+	if inboxResponse.Code != http.StatusOK || inbox["unread_count"] != float64(1) {
+		t.Fatalf("expected one unread owner notification, got %d: %s", inboxResponse.Code, inboxResponse.Body.String())
+	}
+	readResponse := httptest.NewRecorder()
+	router.ServeHTTP(readResponse, httptest.NewRequest(
+		http.MethodPut, fmt.Sprintf("/notifications/%d/read", notification.ID), nil,
+	))
+	if readResponse.Code != http.StatusNoContent {
+		t.Fatalf("expected notification to be marked read, got %d", readResponse.Code)
+	}
+	dashboardResponse := httptest.NewRecorder()
+	router.ServeHTTP(dashboardResponse, httptest.NewRequest(
+		http.MethodGet, "/owner/dashboard", nil,
+	))
+	if dashboardResponse.Code != http.StatusOK {
+		t.Fatalf("expected owner dashboard, got %d: %s", dashboardResponse.Code, dashboardResponse.Body.String())
+	}
+	var dashboard map[string]any
+	if err := json.Unmarshal(dashboardResponse.Body.Bytes(), &dashboard); err != nil {
+		t.Fatal(err)
+	}
+	todayBookings, ok := dashboard["today_bookings"].([]any)
+	if !ok || len(todayBookings) != 2 {
+		t.Fatalf("expected two active bookings today, got %#v", dashboard["today_bookings"])
+	}
+	if dashboard["pending_count"] != float64(2) ||
+		dashboard["monthly_earnings"] != float64(1250) {
+		t.Fatalf("unexpected owner dashboard metrics: %#v", dashboard)
+	}
+
+	requestBody, err = json.Marshal(map[string]any{
+		"court_id": court.ID,
+		"date":     saturday,
+		"hour":     8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedResponse := httptest.NewRecorder()
+	router.ServeHTTP(closedResponse, httptest.NewRequest(
+		http.MethodPost, "/bookings", bytes.NewReader(requestBody),
+	))
+	if closedResponse.Code != http.StatusBadRequest {
+		t.Fatalf("expected booking outside opening hours to fail, got %d", closedResponse.Code)
 	}
 }

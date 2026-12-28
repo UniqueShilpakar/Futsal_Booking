@@ -22,8 +22,7 @@ class _SlotsScreenState extends State<SlotsScreen> {
   bool _isLoading = true;
   String? _error;
 
-  String get _date =>
-      '${_day.year.toString().padLeft(4, '0')}-'
+  String get _date => '${_day.year.toString().padLeft(4, '0')}-'
       '${_day.month.toString().padLeft(2, '0')}-'
       '${_day.day.toString().padLeft(2, '0')}';
 
@@ -177,19 +176,20 @@ class _SlotsScreenState extends State<SlotsScreen> {
                   ),
                 ),
                 const SizedBox(height: 26),
-                Row(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: Text(
-                        'Pick a time',
-                        style: Theme.of(context)
-                            .textTheme
-                            .titleLarge
-                            ?.copyWith(fontWeight: FontWeight.w800),
-                      ),
-                    ),
                     Text(
-                      '6:00 AM – 8:00 PM',
+                      'Pick a time',
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleLarge
+                          ?.copyWith(fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'Open ${widget.court.openHour.toString().padLeft(2, '0')}:00 · '
+                      'Last start ${widget.court.closeHour.toString().padLeft(2, '0')}:00',
                       style: Theme.of(context).textTheme.labelLarge?.copyWith(
                             color:
                                 Theme.of(context).colorScheme.onSurfaceVariant,
@@ -220,11 +220,14 @@ class _SlotsScreenState extends State<SlotsScreen> {
                     spacing: 10,
                     runSpacing: 10,
                     children: [
-                      for (var hour = 6; hour <= 20; hour++)
+                      for (var hour = widget.court.openHour;
+                          hour <= widget.court.closeHour;
+                          hour++)
                         _TimeSlot(
                           hour: hour,
                           booked: _bookedHours.contains(hour),
                           past: _isPastHour(hour),
+                          price: widget.court.priceAt(_day, hour),
                           onPressed: () => _book(hour),
                         ),
                     ],
@@ -335,12 +338,14 @@ class _TimeSlot extends StatelessWidget {
     required this.hour,
     required this.booked,
     required this.past,
+    required this.price,
     required this.onPressed,
   });
 
   final int hour;
   final bool booked;
   final bool past;
+  final int price;
   final VoidCallback onPressed;
 
   @override
@@ -386,6 +391,14 @@ class _TimeSlot extends StatelessWidget {
                       color: color,
                     ),
               ),
+              if (!unavailable)
+                Text(
+                  'Rs $price',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: color,
+                      ),
+                ),
             ],
           ),
         ),
